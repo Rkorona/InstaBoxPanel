@@ -6,13 +6,21 @@
   "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["* * * * *"] },
+  "routes": [{ "pattern": "instabox.rkorona.de", "custom_domain": true }],
   "assets": {
     "directory": "./dist/client",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },
-  // Bind DB in the Cloudflare dashboard. Preserve that binding during future deploys.
+  // 已创建的 D1 库（npx wrangler d1 create instabox-panel）。写在这里，避免后续部署丢掉 DB 绑定。
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "instabox-panel",
+    "database_id": "f80e1670-b46d-49cc-a57b-411058e0d126",
+    "migrations_dir": "migrations"
+  }],
+  // 同时保留控制台添加的绑定与密钥，避免本配置覆盖它们。
   "unsafe": { "metadata": { "keep_bindings": ["d1", "secret_text", "secret_key"] } },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]
 }
