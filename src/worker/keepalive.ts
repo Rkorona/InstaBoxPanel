@@ -14,6 +14,15 @@ interface PolicyRow {
   last_checked_at: number | null; last_state: string; last_result: string; last_error: string;
 }
 const activeStates = ['submitting', 'queued', 'running', 'unknown'];
+const goneResult = '机器已删除，保活已关闭并释放名额';
+// 上游 404 表示机器已不存在（或不再属于该账号）：继续保留 mode 会永久占用保活名额。
+function isMachineGone(error: unknown): boolean {
+  return error instanceof PanelError && error.status === 404 && (error.code === 'not_found' || error.code === 'machine_not_found');
+}
+function usedSlots(db: D1Database) {
+  return db.prepare(`SELECT COUNT(*) AS used FROM insb_keepalive k JOIN insb_accounts a ON a.id=k.account_id
+    WHERE k.mode<>'off' AND a.enabled=1 AND a.deleted_at IS NULL`).first<{ used: number }>();
+}
 function view(row: PolicyRow): KeepalivePolicy {
   return { machineId: row.machine_id, accountId: row.account_id, machineName: row.machine_name, mode: row.mode,
     timezone: row.timezone, windows: JSON.parse(row.windows_json) as TimeWindow[],
@@ -51,13 +60,17 @@ export async function saveKeepalive(env: KeepaliveEnv, account: AccountRow, mach
   await enableAutomation(env, dataKey);
   const saved = await db.prepare(`INSERT INTO insb_keepalive
     (machine_id,account_id,machine_name,mode,timezone,windows_json,updated_at)
-    SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM insb_keepalive WHERE mode<>'off' AND machine_id<>?) < ?
+    SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM insb_keepalive k JOIN insb_accounts a ON a.id=k.account_id
+      WHERE k.mode<>'off' AND k.machine_id<>? AND a.enabled=1 AND a.deleted_at IS NULL) < ?
     ON CONFLICT(machine_id) DO UPDATE SET account_id=excluded.account_id,machine_name=excluded.machine_name,
       mode=excluded.mode,timezone=excluded.timezone,windows_json=excluded.windows_json,version=insb_keepalive.version+1,
       last_error='',last_result='等待定时检查',updated_at=excluded.updated_at`)
     .bind(machineId, account.id, machine.name, policy.mode, policy.timezone, JSON.stringify(policy.windows),
       new Date().toISOString(), machineId, KEEPALIVE_MAX_MACHINES).run();
-  if (!saved.meta.changes) throw new PanelError(409, 'keepalive_limit', '为控制免费额度，最多同时为 5 台机器开启保活。');
+  if (!saved.meta.changes) {
+    const used = (await usedSlots(db))?.used ?? KEEPALIVE_MAX_MACHINES;
+    throw new PanelError(409, 'keepalive_limit', `为控制免费额度，最多同时为 ${KEEPALIVE_MAX_MACHINES} 台机器开启保活（当前已用 ${used} 台）。已删除的机器会在下一次检查后自动释放名额。`);
+  }
   return keepaliveOverview(env);
 }
 async function stillActive(db: D1Database, row: PolicyRow): Promise<boolean> {
@@ -136,6 +149,12 @@ async function runPolicy(env: KeepaliveEnv, row: PolicyRow, dataKey: string, fet
       throw failure;
     }
   } catch (error) {
+    if (isMachineGone(error)) {
+      await db.prepare(`UPDATE insb_keepalive SET mode='off',version=version+1,action_id=NULL,last_checked_at=?,last_state='',last_result=?,last_error='',updated_at=?
+        WHERE machine_id=? AND version=?`)
+        .bind(timestamp, goneResult, new Date(timestamp).toISOString(), row.machine_id, row.version).run();
+      return;
+    }
     await saveResult(db, row, timestamp, state, '检查未完成', error instanceof PanelError ? error.message : '保活检查失败，请检查配置后重试。');
   }
 }

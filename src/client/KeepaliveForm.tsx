@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Check, HeartPulse, LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { Check, CircleAlert, HeartPulse, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { Modal, type MachineRow } from './App';
 import { api } from './api';
 import { validateSchedule, type KeepaliveMode, type KeepaliveOverview, type TimeWindow } from '../shared/keepalive';
@@ -13,6 +13,9 @@ export default function KeepaliveForm({ row, overview, close, saved }: {
   const [windows, setWindows] = useState<TimeWindow[]>(current?.windows.length ? current.windows : [{ start: '09:00', end: '18:00' }]);
   const [accountId, setAccountId] = useState(row.sources.some(account => account.id === current?.accountId && account.enabled) ? current!.accountId : row.account.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const othersUsed = overview.policies.filter(policy => policy.mode !== 'off' && policy.machineId !== row.machine.id).length;
+  const used = othersUsed + (mode !== 'off' ? 1 : 0);
+  const atLimit = mode !== 'off' && current?.mode === 'off' && othersUsed >= overview.maxMachines;
   async function save(event: FormEvent) {
     event.preventDefault(); setError('');
     try {
@@ -43,7 +46,8 @@ export default function KeepaliveForm({ row, overview, close, saved }: {
           <button className="button" type="button" disabled={windows.length >= 5} onClick={() => setWindows(current => [...current, { start: '19:00', end: '22:00' }])}><Plus size={15}/>添加时间范围（{windows.length}/5）</button>
           <p className="field-help">支持跨午夜，例如 22:00–06:00；开始时间包含在内，结束时间不包含。窗口外不会主动暂停机器。</p>
         </>}
-        <div className="notice"><HeartPulse size={17}/><span>自动暂停后通常在下一分钟检查时发起恢复，实际恢复还需启动时间。已停止的机器需手动启动；保活开启时，手动暂停也会被下一次检查恢复。最多同时保活 {overview.maxMachines} 台。</span></div>
+        <div className="notice"><HeartPulse size={17}/><span>自动暂停后通常在下一分钟检查时发起恢复，实际恢复还需启动时间。已停止的机器需手动启动；保活开启时，手动暂停也会被下一次检查恢复。最多同时保活 {overview.maxMachines} 台，当前已用 <strong>{used}</strong> 台。</span></div>
+        {atLimit && <div className="notice error" role="alert"><CircleAlert size={17}/><span>已达到 {overview.maxMachines} 台上限。请先关闭其他机器的保活；已删除机器的名额会在下一分钟检查后自动释放。</span></div>}
       </>}
       {current?.lastCheckedAt && <p className="field-help">最近检查：{new Date(current.lastCheckedAt).toLocaleString('zh-CN')} · {current.lastResult}{current.lastError && ' · ' + current.lastError}</p>}
       {error && <div className="notice error" role="alert">{error}</div>}
